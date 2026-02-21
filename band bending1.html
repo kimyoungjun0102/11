@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>에너지 밴드 터널링 시각화</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Pretendard:wght@400;600;800&display=swap');
+        body { font-family: 'Pretendard', sans-serif; background-color: #f8fafc; }
+        .particle {
+            position: absolute;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: 12px;
+            box-shadow: 0 0 10px rgba(255,255,255,0.5);
+            transition: opacity 0.3s;
+            z-index: 10;
+        }
+        .electron { background: radial-gradient(circle, #3b82f6, #1d4ed8); color: white; }
+        .hole { background: radial-gradient(circle, #ef4444, #b91c1c); color: white; }
+        
+        /* 튜토리얼 펄스 효과 */
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.05); opacity: 0.8; }
+        }
+        .btn-pulse { animation: pulse 2s infinite; }
+    </style>
+</head>
+<body class="text-slate-800 p-4 md:p-8">
+
+    <div class="max-w-5xl mx-auto space-y-6">
+        
+        <!-- 헤더 영역 -->
+        <div class="text-center space-y-2">
+            <h1 class="text-3xl font-extrabold text-slate-900"> 에너지 밴드 시뮬레이터</h1>
+        </div>
+
+        <!-- 시뮬레이션 화면 영역 -->
+        <div class="relative w-full h-[450px] bg-slate-900 rounded-2xl overflow-hidden shadow-2xl border border-slate-700" id="simulation-container">
+            
+            <!-- 배경 레이블 (물질 이름) -->
+            <div class="absolute top-4 left-0 w-full flex text-center text-sm font-bold text-slate-400 z-0">
+                <div style="width: 20%;">출발지<br><span class="text-white">MoS₂</span><br>(채널)</div>
+                <div style="width: 20%;">얇은 벽<br><span class="text-white">h-BN</span><br>(터널링층)</div>
+                <div style="width: 30%;">목적지 우물<br><span class="text-white">In₂Se₃</span><br>(ferro-floating)</div>
+                <div style="width: 30%;">두꺼운 벽<br><span class="text-white">SiO₂</span><br>(블로킹층)</div>
+            </div>
+
+            <!-- SVG 밴드 다이어그램 -->
+            <svg id="band-svg" class="absolute top-0 left-0 w-full h-full z-0" preserveAspectRatio="none">
+                <!-- Conduction Band (위쪽 밴드) -->
+                <polygon id="cb-mos2" fill="#1e3a8a" opacity="0.8" />
+                <polygon id="cb-hbn" fill="#065f46" opacity="0.8" />
+                <polygon id="cb-in2se3" fill="#be185d" opacity="0.8" />
+                <polygon id="cb-sio2" fill="#075985" opacity="0.8" />
+                
+                <!-- Valence Band (아래쪽 밴드) -->
+                <polygon id="vb-mos2" fill="#1e3a8a" opacity="0.4" />
+                <polygon id="vb-hbn" fill="#065f46" opacity="0.4" />
+                <polygon id="vb-in2se3" fill="#be185d" opacity="0.4" />
+                <polygon id="vb-sio2" fill="#075985" opacity="0.4" />
+
+                <!-- 밴드 경계선 -->
+                <polyline id="cb-line" stroke="#60a5fa" stroke-width="3" fill="none" />
+                <polyline id="vb-line" stroke="#f87171" stroke-width="3" fill="none" />
+            </svg>
+
+            <!-- 파티클이 생성될 컨테이너 -->
+            <div id="particles-layer" class="absolute top-0 left-0 w-full h-full pointer-events-none"></div>
+        </div>
+
+        <!-- 컨트롤 패널 -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <button onclick="setState('equilibrium')" id="btn-eq" class="px-6 py-4 bg-slate-200 hover:bg-slate-300 rounded-xl font-bold transition flex flex-col items-center">
+                <span class="text-lg"> 대기 상태</span>
+                <span class="text-xs text-slate-500 font-normal">Retention (전압 0V)</span>
+            </button>
+            <button onclick="setState('program')" id="btn-prog" class="px-6 py-4 bg-blue-100 hover:bg-blue-200 text-blue-800 rounded-xl font-bold transition flex flex-col items-center btn-pulse border-2 border-blue-400">
+                <span class="text-lg">⬇️ 프로그램 (저장)</span>
+                <span class="text-xs text-blue-600 font-normal">전자 주입 (+ 전압)</span>
+            </button>
+            <button onclick="setState('erase')" id="btn-erase" class="px-6 py-4 bg-red-100 hover:bg-red-200 text-red-800 rounded-xl font-bold transition flex flex-col items-center">
+                <span class="text-lg">⬆️ 지우기 (초기화)</span>
+                <span class="text-xs text-red-600 font-normal">전자 탈출 = 정공 주입 (- 전압)</span>
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // 상수 및 기준 좌표 설정 (비율 기준: width 1000, height 500 기준으로 계산 후 SVG에 적용)
+        const W = 1000;
+        const H = 500;
+        
+        // 각 층의 X 좌표 경계선 (0 ~ 1000)
+        const X_MOS2 = 0;
+        const X_HBN = 200;
+        const X_IN2SE3 = 400;
+        const X_SIO2 = 700;
+        const X_END = 1000;
+
+        // 대기 상태(Equilibrium)일 때의 Y 좌표 (높을수록 에너지가 높음 = 화면상 위쪽 = Y값이 작음)
+        // Conduction Band (전자가 노는 곳, 위쪽 선)
+        const CB_BASE = {
+            mos2: 250,
+            hbn: 100, // 벽이 매우 높음
+            in2se3: 280, // 우물 (푹 파임)
+            sio2: 80  // 벽이 제일 높음
+        };
+        
+        // Valence Band (정공이 노는 곳, 아래쪽 선)
+        const VB_BASE = {
+            mos2: 350,
+            hbn: 450,
+            in2se3: 400,
+            sio2: 480
+        };
+
+        let currentState = 'equilibrium';
+        let currentTilt = 0; // 0: flat, >0: program (우측 하강), <0: erase (우측 상승)
+        let animationFrameId;
+        
+        // DOM 요소들
+        const svg = document.getElementById('band-svg');
+        const svgRect = svg.getBoundingClientRect();
+        
+        // SVG 좌표를 그리는 함수
+        function updateBands(tilt) {
+            // tilt 값에 따라 x좌표에 비례하여 Y값이 변함 (기울기)
+            const getTiltY = (baseY, x) => baseY + (x * tilt);
+
+            const cbPoints = [
+                `${X_MOS2},${getTiltY(CB_BASE.mos2, 0)}`,
+                `${X_HBN},${getTiltY(CB_BASE.mos2, 0)}`,
+                `${X_HBN},${getTiltY(CB_BASE.hbn, X_HBN)}`,
+                `${X_IN2SE3},${getTiltY(CB_BASE.hbn, X_IN2SE3)}`,
+                `${X_IN2SE3},${getTiltY(CB_BASE.in2se3, X_IN2SE3)}`,
+                `${X_SIO2},${getTiltY(CB_BASE.in2se3, X_SIO2)}`,
+                `${X_SIO2},${getTiltY(CB_BASE.sio2, X_SIO2)}`,
+                `${X_END},${getTiltY(CB_BASE.sio2, X_END)}`
+            ];
+
+            const vbPoints = [
+                `${X_MOS2},${getTiltY(VB_BASE.mos2, 0)}`,
+                `${X_HBN},${getTiltY(VB_BASE.mos2, 0)}`,
+                `${X_HBN},${getTiltY(VB_BASE.hbn, X_HBN)}`,
+                `${X_IN2SE3},${getTiltY(VB_BASE.hbn, X_IN2SE3)}`,
+                `${X_IN2SE3},${getTiltY(VB_BASE.in2se3, X_IN2SE3)}`,
+                `${X_SIO2},${getTiltY(VB_BASE.in2se3, X_SIO2)}`,
+                `${X_SIO2},${getTiltY(VB_BASE.sio2, X_SIO2)}`,
+                `${X_END},${getTiltY(VB_BASE.sio2, X_END)}`
+            ];
+
+            // 박스형태 채우기 폴리곤 업데이트
+            document.getElementById('cb-mos2').setAttribute('points', `0,0 ${X_HBN},0 ${cbPoints[1]} ${cbPoints[0]}`);
+            document.getElementById('cb-hbn').setAttribute('points', `${X_HBN},0 ${X_IN2SE3},0 ${cbPoints[3]} ${cbPoints[2]}`);
+            document.getElementById('cb-in2se3').setAttribute('points', `${X_IN2SE3},0 ${X_SIO2},0 ${cbPoints[5]} ${cbPoints[4]}`);
+            document.getElementById('cb-sio2').setAttribute('points', `${X_SIO2},0 ${X_END},0 ${cbPoints[7]} ${cbPoints[6]}`);
+
+            document.getElementById('vb-mos2').setAttribute('points', `${vbPoints[0]} ${vbPoints[1]} ${X_HBN},${H} 0,${H}`);
+            document.getElementById('vb-hbn').setAttribute('points', `${vbPoints[2]} ${vbPoints[3]} ${X_IN2SE3},${H} ${X_HBN},${H}`);
+            document.getElementById('vb-in2se3').setAttribute('points', `${vbPoints[4]} ${vbPoints[5]} ${X_SIO2},${H} ${X_IN2SE3},${H}`);
+            document.getElementById('vb-sio2').setAttribute('points', `${vbPoints[6]} ${vbPoints[7]} ${X_END},${H} ${X_SIO2},${H}`);
+
+            // 경계선 업데이트
+            document.getElementById('cb-line').setAttribute('points', cbPoints.join(' '));
+            document.getElementById('vb-line').setAttribute('points', vbPoints.join(' '));
+            
+            // ViewBox 설정
+            svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+        }
+
+        // 상태 변경 및 애니메이션 로직
+        function setState(state) {
+            currentState = state;
+            const targetTilt = state === 'equilibrium' ? 0 : (state === 'program' ? 0.3 : -0.3);
+            
+            // 버튼 스타일 업데이트
+            document.querySelectorAll('button').forEach(b => b.classList.remove('border-2', 'border-blue-400', 'border-red-400', 'btn-pulse', 'shadow-md'));
+            
+            const particlesLayer = document.getElementById('particles-layer');
+            particlesLayer.innerHTML = ''; // 기존 파티클 제거
+
+            if (state === 'equilibrium') {
+                document.getElementById('btn-eq').classList.add('border-2', 'border-slate-400', 'shadow-md');
+                spawnRestingParticles();
+            } else if (state === 'program') {
+                document.getElementById('btn-prog').classList.add('border-2', 'border-blue-400', 'shadow-md');
+            } else if (state === 'erase') {
+                document.getElementById('btn-erase').classList.add('border-2', 'border-red-400', 'shadow-md');
+            }
+
+            // 부드러운 기울임(Bending) 애니메이션
+            const startTilt = currentTilt;
+            const startTime = performance.now();
+            const duration = 1000; // 1초간 기울어짐
+
+            function animateBending(currentTime) {
+                const elapsed = currentTime - startTime;
+                const progress = Math.min(elapsed / duration, 1);
+                // 이징 함수 (Ease out cubic)
+                const easeProgress = 1 - Math.pow(1 - progress, 3);
+                
+                currentTilt = startTilt + (targetTilt - startTilt) * easeProgress;
+                updateBands(currentTilt);
+
+                if (progress < 1) {
+                    animationFrameId = requestAnimationFrame(animateBending);
+                } else {
+                    // 기울임이 끝나면 파티클(전자/정공) 쏘기 시작
+                    if (state === 'program') startProgramAnimation();
+                    if (state === 'erase') startEraseAnimation();
+                }
+            }
+            
+            cancelAnimationFrame(animationFrameId);
+            animationFrameId = requestAnimationFrame(animateBending);
+        }
+
+        // --- 파티클(전자, 정공) 애니메이션 로직 --- //
+        function createParticle(type, isHole = false) {
+            const p = document.createElement('div');
+            p.className = `particle ${isHole ? 'hole' : 'electron'} w-6 h-6 md:w-8 md:h-8`;
+            p.innerHTML = isHole ? 'h⁺' : 'e⁻';
+            document.getElementById('particles-layer').appendChild(p);
+            return p;
+        }
+
+        // SVG 내부 좌표를 실제 화면(px) 좌표로 변환
+        function getPxCoords(svgX, svgY) {
+            const container = document.getElementById('simulation-container');
+            const rect = container.getBoundingClientRect();
+            const pxX = (svgX / W) * rect.width;
+            const pxY = (svgY / H) * rect.height;
+            return { x: pxX, y: pxY };
+        }
+
+        function animateElement(element, path, duration, onComplete) {
+            const startTime = performance.now();
+            
+            function step(currentTime) {
+                const elapsed = currentTime - startTime;
+                const progress = Math.min(elapsed / duration, 1);
+                
+                // 경로 상의 현재 위치 계산
+                const currentPos = Math.floor(progress * (path.length - 1));
+                const point = path[currentPos];
+                
+                const px = getPxCoords(point.x, point.y);
+                element.style.left = `calc(${px.x}px - 1rem)`; // 중앙 정렬
+                element.style.top = `calc(${px.y}px - 1rem)`;
+
+                // 장벽(h-BN)을 지날 때 투명해지는 효과 (터널링 묘사)
+                if (point.x > X_HBN && point.x < X_IN2SE3) {
+                    element.style.opacity = '0.4';
+                    element.style.transform = 'scale(0.8)';
+                } else {
+                    element.style.opacity = '1';
+                    element.style.transform = 'scale(1)';
+                }
+
+                if (progress < 1) {
+                    requestAnimationFrame(step);
+                } else {
+                    if (onComplete) onComplete(element);
+                }
+            }
+            requestAnimationFrame(step);
+        }
+
+        let particleInterval;
+
+        function startProgramAnimation() {
+            clearInterval(particleInterval);
+            
+            function fireElectron() {
+                if(currentState !== 'program') return;
+                const p = createParticle('electron');
+                
+                // 경로: MoS2(100) -> hBN(200~400) -> In2Se3(500)
+                const path = [];
+                for(let i=100; i<=500; i+=10) {
+                    // Y좌표는 기울어진 밴드에 맞춤 (Conduction Band)
+                    let base_y = i < X_HBN ? CB_BASE.mos2 : CB_BASE.in2se3; 
+                    path.push({x: i, y: base_y + (i * currentTilt) - 20}); // 밴드 살짝 위로 날아감
+                }
+                
+                animateElement(p, path, 1500, (el) => {
+                    setTimeout(() => el.remove(), 500); // 도착 후 사라짐
+                });
+            }
+            
+            fireElectron(); // 즉시 한발
+            particleInterval = setInterval(fireElectron, 1000); // 1초마다 발사
+        }
+
+        function startEraseAnimation() {
+            clearInterval(particleInterval);
+            
+            function firePairs() {
+                if(currentState !== 'erase') return;
+                
+                // 1. 전자 탈출 (위쪽 밴드)
+                const e = createParticle('electron');
+                const pathE = [];
+                for(let i=500; i>=100; i-=10) {
+                    let base_y = i > X_HBN ? CB_BASE.in2se3 : CB_BASE.mos2;
+                    pathE.push({x: i, y: base_y + (i * currentTilt) - 20});
+                }
+                
+                // 2. 정공 주입 (아래쪽 밴드)
+                const h = createParticle('hole', true);
+                const pathH = [];
+                for(let i=100; i<=500; i+=10) {
+                    let base_y = i < X_HBN ? VB_BASE.mos2 : VB_BASE.in2se3;
+                    pathH.push({x: i, y: base_y + (i * currentTilt) + 20}); // 밴드 살짝 아래
+                }
+
+                animateElement(e, pathE, 1500, (el) => setTimeout(() => el.remove(), 500));
+                animateElement(h, pathH, 1500, (el) => setTimeout(() => el.remove(), 500));
+            }
+            
+            firePairs();
+            particleInterval = setInterval(firePairs, 1200);
+        }
+
+        function spawnRestingParticles() {
+            clearInterval(particleInterval);
+            // 우물에 정지해있는 전자 하나 그려놓기
+            const p = createParticle('electron');
+            const px = getPxCoords(500, CB_BASE.in2se3 - 20);
+            p.style.left = `calc(${px.x}px - 1rem)`;
+            p.style.top = `calc(${px.y}px - 1rem)`;
+        }
+
+        // 초기화
+        window.onload = () => {
+            updateBands(0);
+            setTimeout(() => setState('equilibrium'), 500);
+            
+            // 화면 크기 변경시 좌표 재조정
+            window.addEventListener('resize', () => {
+                if(currentState === 'equilibrium') spawnRestingParticles();
+            });
+        };
+    </script>
+</body>
+</html>
